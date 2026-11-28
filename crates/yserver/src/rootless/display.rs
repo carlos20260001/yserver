@@ -16,7 +16,7 @@ use ash::vk;
 use yserver_core::{
     backend::{ActiveCursorImage, Backend},
     core_loop::HostInputEvent,
-    rootless::{HostRequest, RootlessEvent, ToplevelId},
+    rootless::{CoordinatePolicy, HostRequest, RootlessEvent, ToplevelId},
     server::ServerState,
 };
 
@@ -109,6 +109,12 @@ pub(crate) trait DisplayHost: RootlessHost {
     /// The name of the RandR output the host's screen is.
     fn output_name(&self) -> &'static str {
         "HOST-1"
+    }
+    /// How native positions relate to X positions: `Opaque` for a window
+    /// system that does not tell clients where their windows are,
+    /// `Global` for one whose screen is the root.
+    fn coordinate_policy(&self) -> CoordinatePolicy {
+        CoordinatePolicy::Opaque
     }
 }
 

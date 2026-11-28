@@ -16,7 +16,7 @@ use std::{io, time::Instant};
 use yserver_core::{
     backend::Backend as _,
     core_loop::handle_host_input,
-    rootless::{CoordinatePolicy, RootlessError, RootlessEvent},
+    rootless::{RootlessError, RootlessEvent},
     server::ServerState,
 };
 
@@ -106,7 +106,8 @@ impl KmsBackend {
         let Some(host) = self.pstate.rootless.as_ref().map(|r| r.host.clone()) else {
             return Ok(());
         };
-        yserver_core::rootless::enable(state, self, CoordinatePolicy::Opaque)?;
+        let policy = host.borrow().coordinate_policy();
+        yserver_core::rootless::enable(state, self, policy)?;
         if let Some(rootless) = self.pstate.rootless.as_mut() {
             rootless.presenter = Some(Presenter::new(Box::new(PresenterHandle(host))));
         }

@@ -23,7 +23,7 @@ use yserver_core::{
         message::{SYNTH_SCROLL_DOWN, SYNTH_SCROLL_LEFT, SYNTH_SCROLL_RIGHT, SYNTH_SCROLL_UP},
     },
     rootless::{
-        Geometry, HostOutput, HostRequest, HostSerial, NetWmState, RootlessEvent,
+        CoordinatePolicy, Geometry, HostOutput, HostRequest, HostSerial, NetWmState, RootlessEvent,
         RootlessInput, ToplevelId, ToplevelKind, WindowInfo, WindowType, WmRequest,
     },
     server::ServerState,
@@ -1072,6 +1072,11 @@ impl DisplayHost for SocketHost {
 
     fn output_name(&self) -> &'static str {
         "HOST-1"
+    }
+
+    /// The host's screen is the X root, one to one.
+    fn coordinate_policy(&self) -> CoordinatePolicy {
+        CoordinatePolicy::Global { origin: (0, 0) }
     }
 }
 
