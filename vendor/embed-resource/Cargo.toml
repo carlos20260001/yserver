@@ -1,0 +1,43 @@
+[dependencies.cc]
+version = "1.2"
+
+[dependencies.rustc_version]
+version = "0.4"
+
+[dependencies.toml]
+version = "1"
+
+[lib]
+path = "src/lib.rs"
+
+[package]
+authors = ["наб <nabijaczleweli@nabijaczleweli.xyz>", "Cat Plus Plus <piotrlegnica@piotrl.pl>", "Liigo <liigo@qq.com>", "azyobuzin <azyobuzin@users.sourceforge.jp>", "Peter Atashian <retep998@gmail.com>", "pravic <ehysta@gmail.com>", "Gabriel Majeri <gabriel.majeri6@gmail.com>", "SonnyX", "Johan Andersson <repi@repi.se>", "Jordan Poles <jpdev.noreply@gmail.com>", "MSxDOS <melcodos@gmail.com>", "Jim McGrath <jimmc2@gmail.com>", "roblabla <unfiltered@roblab.la>", "Jasper Bekkers <jasper@traverseresearch.nl>", "Richard Markiewicz <rmarkiewicz@devolutions.net>", "Emerson de Freitas Barcelos <emersonfxbx@gmail.com>", "Li Keqing <me@kaze.ai>", "Alexis Bourget <alexis.bourget@gmail.com>", "Michael Farrell <micolous+git@gmail.com>", "Jacob Okamoto <oko@oko.io>", "Marijn Suijten <marijn@traverseresearch.nl>", "Lucas Nogueira <lucas@tauri.app>", "CharlesChen0823 <yongchen0823@gmail.com>", "Daniel Schaefer <dhs@frame.work>", "Rene Leonhardt", "ssrlive", "Kan-Ru Chen <kanru@kanru.info>", "Tony <legendmastertony@gmail.com>", "Berrysoft <Strawberry_Str@hotmail.com>", "Marcus Ahlberg <marcus.ahlberg@kvaser.com>", "Thomas Eizinger <thomas@eizinger.io>"]
+autobenches = false
+autobins = false
+autoexamples = false
+autolib = false
+autotests = false
+categories = ["development-tools", "os::windows-apis"]
+description = "A Cargo library to handle compilation and inclusion of Windows resources in the most resilient fashion imaginable"
+edition = "2021"
+exclude = ["*.enc"]
+keywords = ["cargo", "build", "windows", "resource", "manifest"]
+license = "MIT"
+name = "embed-resource"
+readme = "README.md"
+repository = "https://github.com/nabijaczleweli/rust-embed-resource"
+rust-version = "1.76"
+version = "3.0.12"
+
+[target.'cfg(all(target_os = "windows", not(target_env = "msvc")))'.dependencies.memchr]
+version = "2.7"
+
+[target.'cfg(all(target_os = "windows", target_env = "msvc"))'.dependencies.vswhom]
+version = "0.1"
+
+[target.'cfg(all(target_os = "windows", target_env = "msvc"))'.dependencies.winreg]
+default-features = false
+version = "0.56"
+
+[target.'cfg(not(target_os = "windows"))'.dependencies.memchr]
+version = "2.7"

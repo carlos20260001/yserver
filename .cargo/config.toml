@@ -1,0 +1,8 @@
+# Offline builds from the vendored crates (Linux targets only, made with
+# cargo vendor-filterer --platform=x86_64-unknown-linux-gnu
+# --platform=aarch64-unknown-linux-gnu vendor).
+[source.crates-io]
+replace-with = "vendored-sources"
+
+[source.vendored-sources]
+directory = "vendor"

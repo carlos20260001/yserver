@@ -1,0 +1,83 @@
+[dependencies.block2]
+default-features = false
+features = ["alloc"]
+optional = true
+version = ">=0.6.1, <0.8.0"
+
+[dependencies.objc2]
+default-features = false
+features = ["std"]
+optional = true
+version = ">=0.6.2, <0.8.0"
+
+[dependencies.objc2-core-foundation]
+default-features = false
+features = ["CFArray", "CFDictionary", "CFError"]
+optional = true
+version = "0.3.2"
+
+[dependencies.objc2-foundation]
+default-features = false
+features = ["NSError", "NSString", "NSURL", "alloc"]
+optional = true
+version = "0.3.2"
+
+[dependencies.objc2-security]
+default-features = false
+features = ["Authorization"]
+optional = true
+version = "0.3.2"
+
+[features]
+SMAppService = []
+SMErrors = []
+SMLoginItem = []
+alloc = []
+block2 = ["dep:block2"]
+default = ["std", "SMAppService", "SMErrors", "SMLoginItem", "block2", "objc2", "objc2-core-foundation", "objc2-foundation", "objc2-security"]
+objc2 = ["dep:objc2", "objc2-core-foundation?/objc2", "objc2-security?/objc2"]
+objc2-core-foundation = ["dep:objc2-core-foundation"]
+objc2-foundation = ["dep:objc2-foundation"]
+objc2-security = ["dep:objc2-security"]
+std = ["alloc"]
+unstable-darwin-objc = []
+
+[lib]
+path = "src/lib.rs"
+
+[lints.clippy]
+ptr_as_ptr = "warn"
+redundant_feature_names = "allow"
+
+[lints.clippy.cargo]
+level = "warn"
+priority = -1
+
+[lints.rust]
+elided_lifetimes_in_paths = "warn"
+missing_copy_implementations = "warn"
+non_ascii_idents = "deny"
+unreachable_pub = "warn"
+unsafe_op_in_unsafe_fn = "deny"
+
+[package]
+autobenches = false
+autobins = false
+autoexamples = false
+autolib = false
+autotests = false
+categories = ["api-bindings", "development-tools::ffi", "external-ffi-bindings", "os::macos-apis"]
+description = "Bindings to the ServiceManagement framework"
+edition = "2021"
+keywords = ["cocoa", "apple", "framework", "macos"]
+license = "Zlib OR Apache-2.0 OR MIT"
+name = "objc2-service-management"
+readme = "README.md"
+repository = "https://github.com/madsmtm/objc2"
+rust-version = "1.71"
+version = "0.3.2"
+
+[package.metadata.docs.rs]
+default-target = "aarch64-apple-darwin"
+rustc-args = ["--cfg", "docsrs"]
+targets = ["aarch64-apple-darwin", "x86_64-apple-darwin", "aarch64-apple-ios-macabi"]
