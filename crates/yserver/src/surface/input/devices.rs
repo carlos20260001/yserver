@@ -53,8 +53,11 @@ fn device(source_id: InputSourceId, name: &str, keyboard: bool) -> DeviceInfo {
 }
 
 /// The window system the devices are named after.
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 const SYSTEM: &str = "macOS";
+/// A window-system host on `--host-fd`.
+#[cfg(not(any(windows, target_os = "macos")))]
+const SYSTEM: &str = "Host";
 #[cfg(windows)]
 const SYSTEM: &str = "Windows";
 

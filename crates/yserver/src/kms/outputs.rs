@@ -385,13 +385,19 @@ pub(crate) fn platform_init(
         .max()
         .unwrap_or(0);
 
-    let input_ctx = match crate::input::SendContext::new() {
-        Ok(ctx) => Some(ctx),
-        Err(err) => {
-            // Note: not a decision point. `run()` treats a missing context as
-            // fatal and refuses to start (see `input_startup_action`).
-            log::warn!("libinput SendContext unavailable: {err}");
-            None
+    // A `--host-fd` host owns the input devices and sends their input:
+    // libinput is never started, so no device is opened.
+    let input_ctx = if crate::launch::host_owns_input() {
+        None
+    } else {
+        match crate::input::SendContext::new() {
+            Ok(ctx) => Some(ctx),
+            Err(err) => {
+                // Note: not a decision point. `run()` treats a missing context as
+                // fatal and refuses to start (see `input_startup_action`).
+                log::warn!("libinput SendContext unavailable: {err}");
+                None
+            }
         }
     };
 

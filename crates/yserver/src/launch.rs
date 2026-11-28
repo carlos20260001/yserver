@@ -106,6 +106,22 @@ impl XdmcpOptions {
     }
 }
 
+/// A host on `--host-fd` owns the input devices: the platform opens none
+/// (no libinput context) and the host sends its input instead. Set once at
+/// start, before the platform opens.
+static HOST_OWNS_INPUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Record that a `--host-fd` host owns the input devices.
+pub(crate) fn set_host_owns_input() {
+    HOST_OWNS_INPUT.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether a `--host-fd` host owns the input devices.
+#[must_use]
+pub(crate) fn host_owns_input() -> bool {
+    HOST_OWNS_INPUT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Parsed X-server-style command line. Fields the issue's items 1-2 act
 /// on; `vt`/`seat` are parsed + logged but otherwise ignored (logind owns
 /// the seat/VT), `auth_file` is stashed for the deferred item 4.
@@ -153,6 +169,11 @@ pub struct LaunchOptions {
     /// `--rootless-record DIR`: the recording host writes its event log and
     /// every delivered frame there.
     pub rootless_record: Option<PathBuf>,
+    /// `--host-fd N`: a native window system's program on the other end of
+    /// this connected `SOCK_SEQPACKET` socket shows every top-level
+    /// (`rootless::socket_host`). The server opens no DRM card, console or
+    /// input device: the host owns them.
+    pub host_fd: Option<RawFd>,
     /// `--scale auto|1|2`: backing pixels per X pixel in a window.
     pub scale: ScaleOption,
     /// Not from argv: set for a launch that cannot be given a display (the
@@ -246,6 +267,12 @@ pub fn shell_mode(o: &LaunchOptions, window_shell: bool) -> Result<ShellMode, St
     if o.rootless_record.is_some() && !(o.rootless && o.headless) {
         return Err("--rootless-record needs --rootless --headless".into());
     }
+    if o.host_fd.is_some() && (o.headless || o.rooted || o.rootless_record.is_some()) {
+        return Err("--host-fd excludes --headless, --rooted and --rootless-record".into());
+    }
+    if o.host_fd.is_some() {
+        return Ok(ShellMode::Rootless);
+    }
     if o.rootless && !o.headless && !window_shell {
         return Err("--rootless needs --headless (KMS is never rootless)".into());
     }
@@ -333,6 +360,12 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<LaunchOption
             o.displayfd = Some(
                 v.parse::<RawFd>()
                     .map_err(|_| format!("invalid -displayfd argument: {v}"))?,
+            );
+        } else if arg == "--host-fd" {
+            let v = next_value(&mut it, "--host-fd")?;
+            o.host_fd = Some(
+                v.parse::<RawFd>()
+                    .map_err(|_| format!("invalid --host-fd argument: {v}"))?,
             );
         } else if arg == "-layout" {
             o.layout = Some(next_value(&mut it, "-layout")?);

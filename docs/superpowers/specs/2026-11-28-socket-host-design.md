@@ -1,0 +1,74 @@
+# Socket host: rootless on a window system's own program
+
+Date: 2026-11-28. Status: implemented (`crates/yserver/src/rootless/socket_host.rs`).
+
+## Goal
+
+Show every X top-level as a native window of a desktop that has no
+display host or built-in shell in yserver yet, without
+linking that desktop's toolkit into yserver. The desktop runs a small program
+of its own, the *host*, which owns the display, the input devices and the
+native windows; yserver runs card-less and rootless on the other end of one
+socket.
+
+## Shape
+
+- The host makes an `AF_UNIX` `SOCK_SEQPACKET` socket pair and starts
+  `yserver --host-fd N -displayfd M` with one end.
+- yserver reads the host's hello first (screen size, refresh, keyboard
+  layout), then starts on the card-less KMS platform: no DRM card, no
+  console guard, no libinput (`launch::host_owns_input`). Vulkan still
+  renders, and DRI3/Present stay on a render node when there is one.
+- `SocketHost` is a `DisplayHost` (`rootless/display.rs`): the core loop
+  polls its socket, `dispatch` turns packets into `HostWork`, and the
+  presenter hands it `CpuFrame`s. The rest of the card-less rootless path
+  (`kms/render/backend/kms/rootless.rs`) is unchanged.
+
+## Wire
+
+One message per packet: an 8-byte header (type `u16`, reserved `u16`, body
+size `u32`) and a body in the C layout of the host's header, host byte
+order. The host's C header is the reference
+(`src/servers/x_host/HostProtocol.h` downstream); this module mirrors it, and
+both carry the version (`VERSION`, now 1).
+
+Server to host: hello, mapped (geometry, kind, flags, size limits, pid,
+title, WM_CLASS), unmapped, destroyed, configured (with the acked serial),
+restacked, info, WM request (fullscreen, maximize, minimize, activate,
+close, begin move/resize), backing (+ memfd), frame (slot, damage), cursor
+(straight-alpha BGRA), pointer lock.
+
+Host to server: hello, window ready, frame released, activated,
+deactivated, moved, resized (with serials), close requested, state changed,
+key (evdev code), pointer enter/motion/leave (local, backing pixels), button
+(evdev code), scroll (wheel steps), screen changed.
+
+## Frames
+
+- One memfd per top-level, sealed against resizing, holding two images of
+  `height * stride` bytes (`SLOTS`). A new backing (size, stride or depth
+  changed) gets a new generation; frames the host still holds in the old one
+  are kept as stale until released.
+- `submit_cpu` copies the frame into a free slot and sends its slot and
+  damage. The host's release of that slot is its delivery: it answers
+  `Delivered`, `Ready` and `Released` (the bytes back to the presenter)
+  together.
+- `Ready` is sent with `SetupDone` (window ready) and with every release,
+  so the presenter only ever submits with a slot free.
+
+## Input
+
+- Keys arrive as evdev codes and become X keycodes (`+ 8`); a press of a
+  key already down is the host's autorepeat and dropped (X repeats on its
+  own). Buttons arrive as evdev codes. Wheel steps become buttons 4-7, the
+  fractional remainder kept.
+- Pointer positions are local to a top-level (`RootlessInput`), so the core
+  maps them with the window's own position.
+- The keyboard and pointer are announced once, from the first `service`.
+
+## Not done
+
+- Vulkan surfaces on the host's windows (`HandoffKind::VulkanSurface`):
+  frames are CPU copies until the host's window system has a Vulkan WSI.
+- Shapes (`Reshaped`), clipboard, icons and scale factors other than 1.
+- Cursors larger than one packet (64 KiB) are dropped with a warning.

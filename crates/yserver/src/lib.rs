@@ -95,6 +95,8 @@ enum InputStartup {
     DirectSpawn,
     /// No libinput context at all — refuse to start.
     AbortNoInput,
+    /// A `--host-fd` host owns the devices and sends their input.
+    Host,
 }
 
 /// Decide the input-startup action. yserver is always Direct and requires
@@ -106,7 +108,9 @@ enum InputStartup {
 /// unit-testable; `run()` itself is not.
 #[cfg(kms)]
 fn input_startup_action(has_input_ctx: bool) -> InputStartup {
-    if has_input_ctx {
+    if launch::host_owns_input() {
+        InputStartup::Host
+    } else if has_input_ctx {
         InputStartup::DirectSpawn
     } else {
         InputStartup::AbortNoInput
@@ -404,10 +408,20 @@ pub fn run(opts: launch::LaunchOptions) -> io::Result<()> {
     surface::server::run_headless(opts)
 }
 
-/// Run the server on the DRM/KMS platform.
+/// Run the server on the DRM/KMS platform, or with `--host-fd` card-less
+/// and rootless for the host on that socket.
 #[cfg(kms)]
 pub fn run(opts: launch::LaunchOptions) -> io::Result<()> {
     launch::shell_mode(&opts, false).map_err(io::Error::other)?;
+    // The host's hello carries the screen the root takes: read it before
+    // anything is opened. The host owns the card, console and input.
+    let socket_host = match opts.host_fd {
+        Some(fd) => {
+            launch::set_host_owns_input();
+            Some(crate::rootless::socket_host::SocketHost::connect(fd)?)
+        }
+        None => None,
+    };
     if opts.headless {
         // The surface platform with no surface: no DRM device, no input.
         return surface::server::run_headless(opts);
@@ -813,8 +827,14 @@ pub fn run(opts: launch::LaunchOptions) -> io::Result<()> {
     // would otherwise kill the whole session when the user hits Ctrl-C
     // inside an X client. Skipped silently when not on a Linux VC (pty
     // under SSH or a graphical terminal emulator).
-    let console_guard = crate::kms::console::ConsoleGuard::acquire(opts.vt)?;
-    let device_paths = crate::platform::drm::resolve_default_kms_devices()?;
+    let (console_guard, device_paths) = if socket_host.is_some() {
+        (None, Vec::new())
+    } else {
+        (
+            crate::kms::console::ConsoleGuard::acquire(opts.vt)?,
+            crate::platform::drm::resolve_default_kms_devices()?,
+        )
+    };
     if device_paths.is_empty() {
         log::info!("yserver: no DRM devices to open; starting zero-card headless");
     } else {
@@ -833,6 +853,11 @@ pub fn run(opts: launch::LaunchOptions) -> io::Result<()> {
     // present.
     let mut backend =
         build_kms_backend(&device_paths, console_guard, opts.layout.clone(), opts.vrr)?;
+    if let Some(host) = socket_host {
+        let host: crate::rootless::display::SharedHost =
+            std::rc::Rc::new(std::cell::RefCell::new(host));
+        backend.attach_rootless_host(host)?;
+    }
     // One snapshot of everything `ServerState` needs from the live
     // backend — screen extent, RandR outputs/modes/providers, backend
     // capabilities. The server-reset boundary re-derives a generation
@@ -860,6 +885,9 @@ pub fn run(opts: launch::LaunchOptions) -> io::Result<()> {
     crate::clock::init(state.start_instant);
     install_backend_root_bindings(&mut state, &backend);
     yserver_core::core_loop::process_request::install_default_font(&mut state, &mut backend)?;
+    backend
+        .start_rootless(&mut state)
+        .map_err(|e| io::Error::other(format!("rootless: {e:?}")))?;
 
     let socket_dir = PathBuf::from("/tmp/.X11-unix");
     fs::create_dir_all(&socket_dir).map_err(|e| {
@@ -934,6 +962,9 @@ pub fn run(opts: launch::LaunchOptions) -> io::Result<()> {
     // device was permission-denied — so we refuse to start below.
     let direct_input_ctx = backend.take_input_ctx();
     match input_startup_action(direct_input_ctx.is_some()) {
+        InputStartup::Host => {
+            log::info!("yserver: the host on --host-fd sends the input; no libinput");
+        }
         InputStartup::AbortNoInput => {
             // libinput could not be set up at all (`SendContext::new()` failed
             // → `take_input_ctx()` is None). Refuse to start: a session with no
