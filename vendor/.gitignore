@@ -1,0 +1,3 @@
+# Vendored crates are kept whole: cargo checks every file against
+# .cargo-checksum.json, so the ignore rules above must not drop any.
+!*
