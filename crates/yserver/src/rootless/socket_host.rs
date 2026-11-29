@@ -13,6 +13,7 @@ use std::{
     io,
     os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
     ptr::NonNull,
+    sync::{Arc, atomic::AtomicBool},
 };
 
 use ash::vk;
@@ -32,9 +33,11 @@ use yserver_core::{
 use super::{
     display::{DisplayHost, HostScreen, HostWork},
     host::{CpuFrame, FrameEvent, FrameSeq, HandoffKind, RootlessHost},
+    socket_clipboard::{ClipboardState, SocketPasteboard},
 };
 use crate::{
     kms::vk::device::VkContext,
+    surface::clipboard::HostClipboard,
     surface::input::{
         devices::{announcements, pointer_origin},
         keymap::x_keycode_of_evdev,
@@ -52,34 +55,36 @@ const MAX_PACKET: usize = 65536;
 const MAX_TEXT: usize = 1024;
 
 /// Message types (`host_message_type` in the host's header).
-mod msg {
-    pub(super) const HOST_HELLO: u16 = 1;
-    pub(super) const HOST_ACTIVATED: u16 = 2;
-    pub(super) const HOST_DEACTIVATED: u16 = 3;
-    pub(super) const HOST_MOVED: u16 = 4;
-    pub(super) const HOST_RESIZED: u16 = 5;
-    pub(super) const HOST_CLOSE_REQUESTED: u16 = 6;
-    pub(super) const HOST_STATE_CHANGED: u16 = 7;
-    pub(super) const HOST_KEY: u16 = 8;
-    pub(super) const HOST_POINTER: u16 = 9;
-    pub(super) const HOST_BUTTON: u16 = 10;
-    pub(super) const HOST_SCROLL: u16 = 11;
-    pub(super) const HOST_FRAME_RELEASED: u16 = 12;
-    pub(super) const HOST_SCREEN_CHANGED: u16 = 13;
-    pub(super) const HOST_WINDOW_READY: u16 = 14;
+pub(super) mod msg {
+    pub(in crate::rootless) const HOST_HELLO: u16 = 1;
+    pub(in crate::rootless) const HOST_ACTIVATED: u16 = 2;
+    pub(in crate::rootless) const HOST_DEACTIVATED: u16 = 3;
+    pub(in crate::rootless) const HOST_MOVED: u16 = 4;
+    pub(in crate::rootless) const HOST_RESIZED: u16 = 5;
+    pub(in crate::rootless) const HOST_CLOSE_REQUESTED: u16 = 6;
+    pub(in crate::rootless) const HOST_STATE_CHANGED: u16 = 7;
+    pub(in crate::rootless) const HOST_KEY: u16 = 8;
+    pub(in crate::rootless) const HOST_POINTER: u16 = 9;
+    pub(in crate::rootless) const HOST_BUTTON: u16 = 10;
+    pub(in crate::rootless) const HOST_SCROLL: u16 = 11;
+    pub(in crate::rootless) const HOST_FRAME_RELEASED: u16 = 12;
+    pub(in crate::rootless) const HOST_SCREEN_CHANGED: u16 = 13;
+    pub(in crate::rootless) const HOST_WINDOW_READY: u16 = 14;
+    pub(in crate::rootless) const HOST_CLIPBOARD: u16 = 15;
 
-    pub(super) const SERVER_HELLO: u16 = 0x101;
-    pub(super) const SERVER_MAPPED: u16 = 0x102;
-    pub(super) const SERVER_UNMAPPED: u16 = 0x103;
-    pub(super) const SERVER_DESTROYED: u16 = 0x104;
-    pub(super) const SERVER_CONFIGURED: u16 = 0x105;
-    pub(super) const SERVER_RESTACKED: u16 = 0x106;
-    pub(super) const SERVER_INFO: u16 = 0x107;
-    pub(super) const SERVER_WM_REQUEST: u16 = 0x108;
-    pub(super) const SERVER_BACKING: u16 = 0x109;
-    pub(super) const SERVER_FRAME: u16 = 0x10a;
-    pub(super) const SERVER_CURSOR: u16 = 0x10b;
-    pub(super) const SERVER_POINTER_LOCK: u16 = 0x10c;
+    pub(in crate::rootless) const SERVER_HELLO: u16 = 0x101;
+    pub(in crate::rootless) const SERVER_MAPPED: u16 = 0x102;
+    pub(in crate::rootless) const SERVER_UNMAPPED: u16 = 0x103;
+    pub(in crate::rootless) const SERVER_DESTROYED: u16 = 0x104;
+    pub(in crate::rootless) const SERVER_CONFIGURED: u16 = 0x105;
+    pub(in crate::rootless) const SERVER_RESTACKED: u16 = 0x106;
+    pub(in crate::rootless) const SERVER_INFO: u16 = 0x107;
+    pub(in crate::rootless) const SERVER_WM_REQUEST: u16 = 0x108;
+    pub(in crate::rootless) const SERVER_BACKING: u16 = 0x109;
+    pub(in crate::rootless) const SERVER_FRAME: u16 = 0x10a;
+    pub(in crate::rootless) const SERVER_CURSOR: u16 = 0x10b;
+    pub(in crate::rootless) const SERVER_POINTER_LOCK: u16 = 0x10c;
+    pub(in crate::rootless) const SERVER_CLIPBOARD: u16 = 0x10d;
 }
 
 const WINDOW_NOT_RESIZABLE: u32 = 1;
@@ -98,7 +103,7 @@ const POINTER_LEAVE: u32 = 2;
 /// A message body under construction, in the C layout of the host's header
 /// (natural alignment, host byte order).
 #[derive(Default)]
-struct Body(Vec<u8>);
+pub(super) struct Body(Vec<u8>);
 
 impl Body {
     fn u8(&mut self, v: u8) -> &mut Self {
@@ -109,7 +114,7 @@ impl Body {
         self.0.extend_from_slice(&v.to_ne_bytes());
         self
     }
-    fn u32(&mut self, v: u32) -> &mut Self {
+    pub(super) fn u32(&mut self, v: u32) -> &mut Self {
         self.0.extend_from_slice(&v.to_ne_bytes());
         self
     }
@@ -323,9 +328,22 @@ impl Window {
 }
 
 /// A packet waiting for the socket, with the descriptor it carries.
-struct Outgoing {
+pub(super) struct Outgoing {
     bytes: Vec<u8>,
     fd: Option<OwnedFd>,
+}
+
+impl Outgoing {
+    /// A packet of type `kind`; `None` when it would not fit one.
+    pub(super) fn new(kind: u16, body: &Body, fd: Option<OwnedFd>) -> Self {
+        let size = u32::try_from(body.0.len()).unwrap_or(u32::MAX);
+        let mut bytes = Vec::with_capacity(8 + body.0.len());
+        bytes.extend_from_slice(&kind.to_ne_bytes());
+        bytes.extend_from_slice(&0u16.to_ne_bytes());
+        bytes.extend_from_slice(&size.to_ne_bytes());
+        bytes.extend_from_slice(&body.0);
+        Self { bytes, fd }
+    }
 }
 
 /// The rootless host on the other end of `--host-fd`.
@@ -342,6 +360,8 @@ pub(crate) struct SocketHost {
     /// Wheel steps not yet whole.
     scroll: (f64, f64),
     announced: bool,
+    /// What the host's clipboard holds, for the clipboard bridge.
+    clipboard: ClipboardState,
 }
 
 impl SocketHost {
@@ -420,6 +440,7 @@ impl SocketHost {
             keys: Vec::new(),
             scroll: (0.0, 0.0),
             announced: false,
+            clipboard: ClipboardState::default(),
         };
         let mut hello = Body::default();
         hello.u32(VERSION).u32(0);
@@ -429,17 +450,31 @@ impl SocketHost {
     }
 
     fn queue(&mut self, kind: u16, body: Body, fd: Option<OwnedFd>) {
-        let size = u32::try_from(body.0.len()).unwrap_or(u32::MAX);
-        let mut bytes = Vec::with_capacity(8 + body.0.len());
-        bytes.extend_from_slice(&kind.to_ne_bytes());
-        bytes.extend_from_slice(&0u16.to_ne_bytes());
-        bytes.extend_from_slice(&size.to_ne_bytes());
-        bytes.extend_from_slice(&body.0);
-        if bytes.len() > MAX_PACKET {
-            log::warn!("socket host: message {kind:#x} of {} bytes not sent", bytes.len());
+        let packet = Outgoing::new(kind, &body, fd);
+        if packet.bytes.len() > MAX_PACKET {
+            log::warn!(
+                "socket host: message {kind:#x} of {} bytes not sent",
+                packet.bytes.len()
+            );
             return;
         }
-        self.out.push_back(Outgoing { bytes, fd });
+        self.out.push_back(packet);
+    }
+
+    /// The host's clipboard for the clipboard bridge, which sends on a
+    /// descriptor of the socket of its own.
+    ///
+    /// # Errors
+    ///
+    /// The socket could not be duplicated.
+    pub(crate) fn clipboard(&self) -> io::Result<HostClipboard> {
+        Ok(HostClipboard {
+            pasteboard: Box::new(SocketPasteboard::new(
+                self.clipboard.clone(),
+                self.socket.try_clone()?,
+            )),
+            sync: Arc::new(AtomicBool::new(true)),
+        })
     }
 
     fn window_message(&mut self, kind: u16, id: ToplevelId) {
@@ -565,9 +600,13 @@ impl SocketHost {
     }
 
     /// One packet from the host into `work`.
-    fn handle(&mut self, kind: u16, body: &[u8], work: &mut HostWork) {
+    fn handle(&mut self, kind: u16, body: &[u8], fd: Option<OwnedFd>, work: &mut HostWork) {
         let mut r = Reader::new(body);
         match kind {
+            msg::HOST_CLIPBOARD => {
+                let size = r.u32();
+                self.clipboard.host_changed(size, fd);
+            }
             msg::HOST_WINDOW_READY => {
                 if let Some(id) = self.known(r.u64()) {
                     work.frame(FrameEvent::SetupDone { id });
@@ -792,47 +831,52 @@ impl SocketHost {
 
     /// Send one packet; `false` when the socket takes no more now.
     fn send(&self, packet: &Outgoing) -> io::Result<bool> {
-        let mut iov = libc::iovec {
-            iov_base: packet.bytes.as_ptr().cast_mut().cast(),
-            iov_len: packet.bytes.len(),
-        };
-        // SAFETY: zeroed msghdr / cmsg buffer are valid initial states.
-        let mut hdr: libc::msghdr = unsafe { std::mem::zeroed() };
-        hdr.msg_iov = &raw mut iov;
-        hdr.msg_iovlen = 1;
-        let mut cmsg_buf = [0u8; 64];
-        if let Some(fd) = &packet.fd {
-            // SAFETY: CMSG_* compute sizes and offsets inside `cmsg_buf`,
-            // which is large enough for one descriptor.
-            unsafe {
-                let space = libc::CMSG_SPACE(std::mem::size_of::<RawFd>() as u32) as usize;
-                hdr.msg_control = cmsg_buf.as_mut_ptr().cast();
-                hdr.msg_controllen = space;
-                let cmsg = libc::CMSG_FIRSTHDR(&raw const hdr);
-                (*cmsg).cmsg_level = libc::SOL_SOCKET;
-                (*cmsg).cmsg_type = libc::SCM_RIGHTS;
-                (*cmsg).cmsg_len = libc::CMSG_LEN(std::mem::size_of::<RawFd>() as u32) as usize;
-                std::ptr::write_unaligned(libc::CMSG_DATA(cmsg).cast::<RawFd>(), fd.as_raw_fd());
-            }
+        send_packet(self.socket.as_raw_fd(), packet)
+    }
+}
+
+/// Send one packet on `socket`; `false` when it takes no more now.
+pub(super) fn send_packet(socket: RawFd, packet: &Outgoing) -> io::Result<bool> {
+    let mut iov = libc::iovec {
+        iov_base: packet.bytes.as_ptr().cast_mut().cast(),
+        iov_len: packet.bytes.len(),
+    };
+    // SAFETY: zeroed msghdr / cmsg buffer are valid initial states.
+    let mut hdr: libc::msghdr = unsafe { std::mem::zeroed() };
+    hdr.msg_iov = &raw mut iov;
+    hdr.msg_iovlen = 1;
+    let mut cmsg_buf = [0u8; 64];
+    if let Some(fd) = &packet.fd {
+        // SAFETY: CMSG_* compute sizes and offsets inside `cmsg_buf`,
+        // which is large enough for one descriptor.
+        unsafe {
+            let space = libc::CMSG_SPACE(std::mem::size_of::<RawFd>() as u32) as usize;
+            hdr.msg_control = cmsg_buf.as_mut_ptr().cast();
+            hdr.msg_controllen = space;
+            let cmsg = libc::CMSG_FIRSTHDR(&raw const hdr);
+            (*cmsg).cmsg_level = libc::SOL_SOCKET;
+            (*cmsg).cmsg_type = libc::SCM_RIGHTS;
+            (*cmsg).cmsg_len = libc::CMSG_LEN(std::mem::size_of::<RawFd>() as u32) as usize;
+            std::ptr::write_unaligned(libc::CMSG_DATA(cmsg).cast::<RawFd>(), fd.as_raw_fd());
         }
-        loop {
-            // SAFETY: `hdr` points at live buffers.
-            let n = unsafe {
-                libc::sendmsg(
-                    self.socket.as_raw_fd(),
-                    &raw const hdr,
-                    libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL,
-                )
-            };
-            if n >= 0 {
-                return Ok(true);
-            }
-            let error = io::Error::last_os_error();
-            match error.kind() {
-                io::ErrorKind::Interrupted => {}
-                io::ErrorKind::WouldBlock => return Ok(false),
-                _ => return Err(error),
-            }
+    }
+    loop {
+        // SAFETY: `hdr` points at live buffers.
+        let n = unsafe {
+            libc::sendmsg(
+                socket,
+                &raw const hdr,
+                libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL,
+            )
+        };
+        if n >= 0 {
+            return Ok(true);
+        }
+        let error = io::Error::last_os_error();
+        match error.kind() {
+            io::ErrorKind::Interrupted => {}
+            io::ErrorKind::WouldBlock => return Ok(false),
+            _ => return Err(error),
         }
     }
 }
@@ -1003,13 +1047,23 @@ impl DisplayHost for SocketHost {
     fn dispatch(&mut self, work: &mut HostWork) -> io::Result<()> {
         let mut buf = vec![0u8; MAX_PACKET];
         loop {
-            // SAFETY: a valid buffer of its own length.
+            let mut iov = libc::iovec {
+                iov_base: buf.as_mut_ptr().cast(),
+                iov_len: buf.len(),
+            };
+            let mut cmsg = [0u8; 64];
+            // SAFETY: a zeroed msghdr is valid; it points at live buffers.
+            let mut hdr: libc::msghdr = unsafe { std::mem::zeroed() };
+            hdr.msg_iov = &raw mut iov;
+            hdr.msg_iovlen = 1;
+            hdr.msg_control = cmsg.as_mut_ptr().cast();
+            hdr.msg_controllen = cmsg.len();
+            // SAFETY: as above.
             let n = unsafe {
-                libc::recv(
+                libc::recvmsg(
                     self.socket.as_raw_fd(),
-                    buf.as_mut_ptr().cast(),
-                    buf.len(),
-                    libc::MSG_DONTWAIT,
+                    &raw mut hdr,
+                    libc::MSG_DONTWAIT | libc::MSG_CMSG_CLOEXEC,
                 )
             };
             if n < 0 {
@@ -1026,13 +1080,26 @@ impl DisplayHost for SocketHost {
                     "the host closed its socket",
                 ));
             }
+            // SAFETY: CMSG_* walk the control buffer recvmsg filled; a
+            // passed descriptor is this process's to own.
+            let fd = unsafe {
+                let c = libc::CMSG_FIRSTHDR(&raw const hdr);
+                (!c.is_null()
+                    && (*c).cmsg_level == libc::SOL_SOCKET
+                    && (*c).cmsg_type == libc::SCM_RIGHTS)
+                    .then(|| {
+                        OwnedFd::from_raw_fd(std::ptr::read_unaligned(
+                            libc::CMSG_DATA(c).cast::<RawFd>(),
+                        ))
+                    })
+            };
             let n = usize::try_from(n).unwrap_or(0);
             if n < 8 {
                 continue;
             }
             let kind = u16::from_ne_bytes([buf[0], buf[1]]);
             let body = buf[8..n].to_vec();
-            self.handle(kind, &body, work);
+            self.handle(kind, &body, fd, work);
         }
     }
 
@@ -1081,7 +1148,7 @@ impl DisplayHost for SocketHost {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 
     use yserver_core::{
@@ -1098,7 +1165,7 @@ mod tests {
         Body, Reader, SocketHost, VERSION, msg,
     };
 
-    fn pair() -> (OwnedFd, OwnedFd) {
+    pub(in crate::rootless) fn pair() -> (OwnedFd, OwnedFd) {
         let mut fds = [0 as RawFd; 2];
         // SAFETY: a valid out array of two descriptors.
         let rc = unsafe {
@@ -1120,7 +1187,7 @@ mod tests {
     }
 
     /// The next packet's type, body and descriptor.
-    fn recv(fd: &OwnedFd) -> (u16, Vec<u8>, Option<OwnedFd>) {
+    pub(in crate::rootless) fn recv(fd: &OwnedFd) -> (u16, Vec<u8>, Option<OwnedFd>) {
         let mut buf = vec![0u8; super::MAX_PACKET];
         let mut iov = libc::iovec {
             iov_base: buf.as_mut_ptr().cast(),
@@ -1322,6 +1389,21 @@ mod tests {
         let (mut host, theirs) = connected();
         drop(theirs);
         assert!(host.dispatch(&mut HostWork::default()).is_err());
+    }
+
+    #[test]
+    fn host_clipboard_text_arrives_in_its_memfd() {
+        let (mut host, theirs) = connected();
+        let mut pasteboard = host.clipboard().expect("clipboard").pasteboard;
+        let before = pasteboard.change_count();
+        let mut body = Body::default();
+        body.u32(4).u32(0);
+        let fd = super::super::socket_clipboard::tests::memfd(b"copy");
+        let packet = super::Outgoing::new(msg::HOST_CLIPBOARD, &body, Some(fd));
+        assert!(super::send_packet(theirs.as_raw_fd(), &packet).unwrap());
+        host.dispatch(&mut HostWork::default()).unwrap();
+        assert_ne!(pasteboard.change_count(), before);
+        assert_eq!(pasteboard.read_text().as_deref(), Some("copy"));
     }
 
     #[test]

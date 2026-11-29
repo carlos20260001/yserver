@@ -853,6 +853,12 @@ pub fn run(opts: launch::LaunchOptions) -> io::Result<()> {
     // present.
     let mut backend =
         build_kms_backend(&device_paths, console_guard, opts.layout.clone(), opts.vrr)?;
+    // The host's clipboard, bridged to CLIPBOARD once the core runs.
+    let host_clipboard = socket_host.as_ref().and_then(|host| {
+        host.clipboard()
+            .inspect_err(|e| log::warn!("yserver: no host clipboard: {e}"))
+            .ok()
+    });
     if let Some(host) = socket_host {
         let host: crate::rootless::display::SharedHost =
             std::rc::Rc::new(std::cell::RefCell::new(host));
@@ -1038,6 +1044,13 @@ pub fn run(opts: launch::LaunchOptions) -> io::Result<()> {
     // connection setup now. This is the analog of Xorg signaling after
     // CreateConnectionBlock() and before Dispatch().
     launch::signal_ready(&opts, display, sigusr1_was_ignored, parent_pid);
+    // An internal client, as on the window shells: after the listener,
+    // stopped first.
+    let clipboard_bridge = host_clipboard.and_then(|host| {
+        crate::surface::clipboard::ClipboardBridge::start(sender.clone_handle(), host)
+            .inspect_err(|e| log::warn!("yserver: no clipboard bridge: {e}"))
+            .ok()
+    });
 
     let alloc = ClientIdAllocator::new();
     if opts.auth_file.is_some() {
@@ -1063,6 +1076,9 @@ pub fn run(opts: launch::LaunchOptions) -> io::Result<()> {
     );
     if let Err(err) = &result {
         log::warn!("yserver: run_core returned error: {err}");
+    }
+    if let Some(bridge) = clipboard_bridge {
+        bridge.stop();
     }
 
     log::info!("yserver: shutting down, disabling output");

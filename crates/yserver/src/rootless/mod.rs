@@ -18,6 +18,8 @@ pub(crate) mod native;
 pub(crate) mod present_clock;
 pub(crate) mod record;
 #[cfg(kms)]
+pub(crate) mod socket_clipboard;
+#[cfg(kms)]
 pub(crate) mod socket_host;
 pub(crate) mod window_swapchain;
 
