@@ -36,12 +36,31 @@ Server to host: hello, mapped (geometry, kind, flags, size limits, pid,
 title, WM_CLASS), unmapped, destroyed, configured (with the acked serial),
 restacked, info, WM request (fullscreen, maximize, minimize, activate,
 close, begin move/resize), backing (+ memfd), frame (slot, damage), cursor
-(straight-alpha BGRA), pointer lock.
+(straight-alpha BGRA), pointer lock, clipboard (+ memfd).
 
 Host to server: hello, window ready, frame released, activated,
 deactivated, moved, resized (with serials), close requested, state changed,
 key (evdev code), pointer enter/motion/leave (local, backing pixels), button
-(evdev code), scroll (wheel steps), screen changed.
+(evdev code), scroll (wheel steps), screen changed, clipboard (+ memfd).
+
+Descriptors travel as `SCM_RIGHTS` on the packet that names them, both
+ways.
+
+## Clipboard
+
+- The clipboard bridge of the window shells (`surface::clipboard`, an
+  internal X client) runs with the host's clipboard as its pasteboard
+  (`socket_clipboard.rs`): CLIPBOARD and the native clipboard in step, as
+  UTF-8 text. PRIMARY is not bridged.
+- Either side sends the whole text in a sealed memfd, `size` bytes from its
+  start (at most 16 MiB); size 0 and no memfd means no text. The host sends
+  its clipboard at start and on every change; the server sends an X
+  client's text once the bridge converted it.
+- The core thread records the host's text and bumps a change count; the
+  bridge polls it (every 250 ms) and sends on a descriptor of the socket of
+  its own (a packet is sent whole, so the threads never interleave). The
+  host's echo of the text the bridge sent last is no change: owning
+  CLIPBOARD for it would take the selection from its X client.
 
 ## Frames
 
@@ -70,5 +89,6 @@ key (evdev code), pointer enter/motion/leave (local, backing pixels), button
 
 - Vulkan surfaces on the host's windows (`HandoffKind::VulkanSurface`):
   frames are CPU copies until the host's window system has a Vulkan WSI.
-- Shapes (`Reshaped`), clipboard, icons and scale factors other than 1.
+- Shapes (`Reshaped`), PRIMARY, non-text clipboard data, icons and scale
+  factors other than 1.
 - Cursors larger than one packet (64 KiB) are dropped with a warning.
