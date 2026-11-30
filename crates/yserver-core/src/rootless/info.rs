@@ -386,6 +386,17 @@ pub(super) fn transient_for_window(state: &ServerState, window: ResourceId) -> O
         .map(ResourceId)
 }
 
+/// The process of the client that created `window` (the one whose XID range
+/// holds it), from its connection's peer credentials: for clients that do
+/// not set `_NET_WM_PID`, like Xt programs.
+fn owner_pid(state: &ServerState, window: ResourceId) -> Option<u32> {
+    state
+        .clients
+        .values()
+        .find(|client| (window.0 & !client.resource_id_mask) == client.resource_id_base)
+        .and_then(|client| client.peer.cred.and_then(|cred| cred.pid))
+}
+
 /// Everything a host needs about `window` (spec §4.3). `ids` resolves a
 /// window to its live top-level id.
 pub fn parse_window_info(
@@ -414,7 +425,9 @@ pub fn parse_window_info(
             .map_or(Decorations::Full, motif_decorations),
         state: prop(state, window, "_NET_WM_STATE")
             .map_or_else(NetWmState::default, |v| net_wm_state(state, v)),
-        pid: prop(state, window, "_NET_WM_PID").and_then(|v| words(v).first().copied()),
+        pid: prop(state, window, "_NET_WM_PID")
+            .and_then(|v| words(v).first().copied())
+            .or_else(|| owner_pid(state, window)),
         has_icon: prop(state, window, "_NET_WM_ICON").is_some(),
     }
 }

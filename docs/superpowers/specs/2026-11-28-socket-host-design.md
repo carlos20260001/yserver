@@ -38,6 +38,10 @@ restacked, info, WM request (fullscreen, maximize, minimize, activate,
 close, begin move/resize), backing (+ memfd), frame (slot, damage), cursor
 (straight-alpha BGRA), pointer lock, clipboard (+ memfd).
 
+The pid is `_NET_WM_PID`, else the process of the client that created the
+window, from its connection's peer credentials (Xt programs set no
+`_NET_WM_PID`); the host registers X programs as applications by it.
+
 Host to server: hello, window ready, frame released, activated,
 deactivated, moved, resized (with serials), close requested, state changed,
 key (evdev code), pointer enter/motion/leave (local, backing pixels), button
