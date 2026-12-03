@@ -57,6 +57,7 @@ const _: () = {
         crate::resources::SCREEN_SAVER_WINDOW,
         crate::resources::ROOTLESS_WM_CHECK_WINDOW,
         crate::resources::ROOTLESS_SELECTION_WINDOW,
+        crate::resources::ROOTLESS_XSETTINGS_WINDOW,
         crate::resources::DEFAULT_FONT,
     ];
     let mut i = 0;

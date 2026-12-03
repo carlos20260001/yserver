@@ -377,6 +377,25 @@ pub(super) fn apply(state: &mut ServerState, backend: &mut dyn Backend, request:
                 r.pending.push(RootlessEvent::ScreenChanged { root });
             }
         }
+        HostRequest::ScreenScale { scale_milli } => {
+            super::xsettings::set_scale(state, backend, scale_milli);
+        }
+        HostRequest::KeyboardLayout {
+            layout,
+            variant,
+            options,
+        } => {
+            let [rules, model, ..] = backend
+                .current_xkb_rules_names()
+                .unwrap_or_else(|| ["evdev", "pc105", "", "", ""].map(String::from));
+            let value = format!("{rules}\0{model}\0{layout}\0{variant}\0{options}");
+            crate::core_loop::xkb_layout::apply_rules_names_change(
+                state,
+                backend,
+                value.as_bytes(),
+            );
+            crate::core_loop::xkb_layout::publish_xkb_rules_names(state, backend);
+        }
         HostRequest::Activated { id } => super::seat::activate(state, backend, id),
         HostRequest::Deactivated => super::seat::deactivate(state, backend),
     }

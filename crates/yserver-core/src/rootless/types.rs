@@ -264,6 +264,20 @@ pub enum HostRequest {
     ScreenLayout {
         outputs: Vec<HostOutput>,
     },
+    /// The host's screen scale, in thousandths (1500 for 150%): the DPI and
+    /// window scale X clients are told (`xsettings.rs`). The root is already
+    /// in host pixels times this.
+    ScreenScale {
+        scale_milli: u32,
+    },
+    /// The host's keyboard layout changed: recompile the keymap from these
+    /// xkb names (rules and model stay the server's) and tell clients, as a
+    /// `setxkbmap` would.
+    KeyboardLayout {
+        layout: String,
+        variant: String,
+        options: String,
+    },
 }
 
 /// Local-coordinate pointer input (spec §4.4); `local` is in backing pixels.

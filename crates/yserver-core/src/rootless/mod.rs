@@ -13,6 +13,7 @@ pub mod selection;
 mod topology;
 mod types;
 mod wm;
+pub mod xsettings;
 
 #[cfg(test)]
 mod tests;
@@ -112,6 +113,11 @@ pub struct Rootless {
     selection: selection::SelectionBridge,
     /// The window manager's name (`name_window_manager`).
     wm_name: Option<String>,
+    /// The serial of the XSETTINGS last published (`xsettings.rs`).
+    xsettings_serial: u32,
+    /// GTK's integer window scale as first published, kept for the
+    /// server's life (`xsettings.rs`); 0 before.
+    xsettings_window_scale: u32,
 }
 
 impl Rootless {
@@ -134,6 +140,8 @@ impl Rootless {
             lock: lock::LockState::default(),
             selection: selection::SelectionBridge::default(),
             wm_name: None,
+            xsettings_serial: 0,
+            xsettings_window_scale: 0,
         }
     }
 

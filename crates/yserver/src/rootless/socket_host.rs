@@ -37,16 +37,18 @@ use super::{
 };
 use crate::{
     kms::vk::device::VkContext,
-    surface::clipboard::HostClipboard,
-    surface::input::{
-        devices::{announcements, pointer_origin},
-        keymap::x_keycode_of_evdev,
-        translate::key_event,
+    surface::{
+        clipboard::HostClipboard,
+        input::{
+            devices::{announcements, pointer_origin},
+            keymap::x_keycode_of_evdev,
+            translate::key_event,
+        },
     },
 };
 
 /// The protocol version both ends speak.
-pub(crate) const VERSION: u32 = 1;
+pub(crate) const VERSION: u32 = 2;
 /// Images per backing.
 const SLOTS: usize = 2;
 /// The largest packet either end sends.
@@ -71,6 +73,7 @@ pub(super) mod msg {
     pub(in crate::rootless) const HOST_SCREEN_CHANGED: u16 = 13;
     pub(in crate::rootless) const HOST_WINDOW_READY: u16 = 14;
     pub(in crate::rootless) const HOST_CLIPBOARD: u16 = 15;
+    pub(in crate::rootless) const HOST_KEYBOARD_LAYOUT: u16 = 16;
 
     pub(in crate::rootless) const SERVER_HELLO: u16 = 0x101;
     pub(in crate::rootless) const SERVER_MAPPED: u16 = 0x102;
@@ -351,6 +354,9 @@ pub(crate) struct SocketHost {
     socket: OwnedFd,
     screen: HostScreen,
     layout: Option<(String, String)>,
+    /// The host's scale in thousandths, and whether the core was told it.
+    scale_milli: u32,
+    scale_told: bool,
     out: VecDeque<Outgoing>,
     windows: HashMap<ToplevelId, Window>,
     next_generation: u64,
@@ -384,9 +390,8 @@ impl SocketHost {
         let mut buf = vec![0u8; MAX_PACKET];
         let (kind, body) = loop {
             // SAFETY: a valid buffer of its own length.
-            let n = unsafe {
-                libc::recv(socket.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len(), 0)
-            };
+            let n =
+                unsafe { libc::recv(socket.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len(), 0) };
             if n < 0 {
                 let error = io::Error::last_os_error();
                 if error.kind() == io::ErrorKind::Interrupted {
@@ -422,7 +427,7 @@ impl SocketHost {
         let width = r.u16();
         let height = r.u16();
         let refresh_mhz = u64::from(r.u32());
-        let _scale_milli = r.u32();
+        let scale_milli = r.u32();
         let layout = r.text(32);
         let variant = r.text(32);
         set_nonblocking(&socket)?;
@@ -434,6 +439,8 @@ impl SocketHost {
                 refresh_mhz,
             },
             layout: (!layout.is_empty()).then_some((layout, variant)),
+            scale_milli,
+            scale_told: false,
             out: VecDeque::new(),
             windows: HashMap::new(),
             next_generation: 1,
@@ -718,6 +725,7 @@ impl SocketHost {
                 let width = r.u16();
                 let height = r.u16();
                 let refresh_mhz = u64::from(r.u32());
+                let scale_milli = r.u32();
                 self.screen = HostScreen {
                     width,
                     height,
@@ -731,6 +739,24 @@ impl SocketHost {
                         height,
                     }],
                 });
+                // After the layout, whose resize resets the millimetres.
+                if scale_milli != 0 && scale_milli != self.scale_milli {
+                    self.scale_milli = scale_milli;
+                    work.request(HostRequest::ScreenScale { scale_milli });
+                }
+            }
+            msg::HOST_KEYBOARD_LAYOUT => {
+                let layout = r.text(32);
+                let variant = r.text(32);
+                let options = r.text(128);
+                if !layout.is_empty() {
+                    self.layout = Some((layout.clone(), variant.clone()));
+                    work.request(HostRequest::KeyboardLayout {
+                        layout,
+                        variant,
+                        options,
+                    });
+                }
             }
             other => log::debug!("socket host: unknown message {other:#x} ignored"),
         }
@@ -911,8 +937,13 @@ impl RootlessHost for SocketHost {
         if !window.backing.as_ref().is_some_and(|b| b.matches(&frame)) {
             let generation = self.next_generation;
             self.next_generation += 1;
-            match Backing::create(generation, frame.width, frame.height, frame.stride, frame.depth)
-            {
+            match Backing::create(
+                generation,
+                frame.width,
+                frame.height,
+                frame.stride,
+                frame.depth,
+            ) {
                 Ok((backing, fd)) => {
                     // Frames the host still holds come back by generation.
                     let held = window.slots.iter_mut().filter_map(Option::take);
@@ -928,7 +959,11 @@ impl RootlessHost for SocketHost {
         }
         let Some(slot) = window.free_slot() else {
             // The presenter waits for Ready, sent only with a free slot.
-            log::warn!("socket host: frame {:?} of {:?} has no free slot", frame.seq, frame.id);
+            log::warn!(
+                "socket host: frame {:?} of {:?} has no free slot",
+                frame.seq,
+                frame.id
+            );
             return;
         };
         let Some(backing) = window.backing.as_mut() else {
@@ -961,7 +996,10 @@ impl RootlessHost for SocketHost {
             .u32(u32::try_from(slot).unwrap_or(0))
             .u32(u32::try_from(damage.len()).unwrap_or(0));
         for rect in damage {
-            body.i32(rect.x).i32(rect.y).u16(rect.width).u16(rect.height);
+            body.i32(rect.x)
+                .i32(rect.y)
+                .u16(rect.width)
+                .u16(rect.height);
         }
         self.queue(msg::SERVER_FRAME, body, None);
     }
@@ -1045,6 +1083,13 @@ impl DisplayHost for SocketHost {
     }
 
     fn dispatch(&mut self, work: &mut HostWork) -> io::Result<()> {
+        // The hello's scale, once the core is there to take it.
+        if !self.scale_told {
+            self.scale_told = true;
+            work.request(HostRequest::ScreenScale {
+                scale_milli: self.scale_milli,
+            });
+        }
         let mut buf = vec![0u8; MAX_PACKET];
         loop {
             let mut iov = libc::iovec {
@@ -1168,9 +1213,8 @@ pub(super) mod tests {
     pub(in crate::rootless) fn pair() -> (OwnedFd, OwnedFd) {
         let mut fds = [0 as RawFd; 2];
         // SAFETY: a valid out array of two descriptors.
-        let rc = unsafe {
-            libc::socketpair(libc::AF_UNIX, libc::SOCK_SEQPACKET, 0, fds.as_mut_ptr())
-        };
+        let rc =
+            unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_SEQPACKET, 0, fds.as_mut_ptr()) };
         assert_eq!(rc, 0, "socketpair");
         // SAFETY: two new descriptors this test owns.
         unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) }
@@ -1208,9 +1252,7 @@ pub(super) mod tests {
         let passed = unsafe {
             let c = libc::CMSG_FIRSTHDR(&raw const hdr);
             (!c.is_null() && (*c).cmsg_type == libc::SCM_RIGHTS).then(|| {
-                OwnedFd::from_raw_fd(std::ptr::read_unaligned(
-                    libc::CMSG_DATA(c).cast::<RawFd>(),
-                ))
+                OwnedFd::from_raw_fd(std::ptr::read_unaligned(libc::CMSG_DATA(c).cast::<RawFd>()))
             })
         };
         let kind = u16::from_ne_bytes([buf[0], buf[1]]);
@@ -1219,17 +1261,28 @@ pub(super) mod tests {
 
     fn hello(width: u16, height: u16, layout: &str) -> Body {
         let mut body = Body::default();
-        body.u32(VERSION).u16(width).u16(height).u32(60_000).u32(1000);
+        body.u32(VERSION)
+            .u16(width)
+            .u16(height)
+            .u32(60_000)
+            .u32(1000);
         let mut text = layout.as_bytes().to_vec();
         text.resize(32, 0);
         body.bytes(&text).pad(32);
         body
     }
 
-    fn connected() -> (SocketHost, OwnedFd) {
+    fn connected_raw() -> (SocketHost, OwnedFd) {
         let (ours, theirs) = pair();
         send(&theirs, msg::HOST_HELLO, &hello(1920, 1080, "es"));
         let host = SocketHost::connect(ours.into_raw_fd()).expect("connect");
+        (host, theirs)
+    }
+
+    /// Connected, past the first dispatch (which tells the hello's scale).
+    fn connected() -> (SocketHost, OwnedFd) {
+        let (mut host, theirs) = connected_raw();
+        host.dispatch(&mut HostWork::default()).expect("dispatch");
         (host, theirs)
     }
 
@@ -1263,12 +1316,76 @@ pub(super) mod tests {
     fn hello_gives_the_screen_and_layout_and_is_answered() {
         let (mut host, theirs) = connected();
         let screen = host.screen().expect("a screen");
-        assert_eq!((screen.width, screen.height, screen.refresh_mhz), (1920, 1080, 60_000));
+        assert_eq!(
+            (screen.width, screen.height, screen.refresh_mhz),
+            (1920, 1080, 60_000)
+        );
         assert_eq!(host.keyboard_layout(), Some(("es".into(), String::new())));
         host.flush();
         let (kind, body, _) = recv(&theirs);
         assert_eq!(kind, msg::SERVER_HELLO);
         assert_eq!(Reader::new(&body).u32(), VERSION);
+    }
+
+    #[test]
+    fn a_keyboard_layout_change_becomes_a_request() {
+        let (mut host, theirs) = connected();
+        let mut body = Body::default();
+        for (text, size) in [("de", 32), ("nodeadkeys", 32), ("ctrl:nocaps", 128)] {
+            let mut field = text.as_bytes().to_vec();
+            field.resize(size, 0);
+            body.bytes(&field);
+        }
+        send(&theirs, msg::HOST_KEYBOARD_LAYOUT, &body);
+        let mut work = HostWork::default();
+        host.dispatch(&mut work).expect("dispatch");
+        let got = items(work);
+        assert!(
+            matches!(
+                got.as_slice(),
+                [HostItem::Request(yserver_core::rootless::HostRequest::KeyboardLayout {
+                    layout,
+                    variant,
+                    options,
+                })] if layout == "de" && variant == "nodeadkeys" && options == "ctrl:nocaps"
+            ),
+            "{got:?}"
+        );
+        assert_eq!(
+            host.keyboard_layout(),
+            Some(("de".into(), "nodeadkeys".into()))
+        );
+    }
+
+    #[test]
+    fn the_scale_is_told_first_and_when_it_changes() {
+        let (mut host, theirs) = connected_raw();
+        let mut work = HostWork::default();
+        host.dispatch(&mut work).expect("dispatch");
+        assert!(matches!(
+            items(work).as_slice(),
+            [HostItem::Request(
+                yserver_core::rootless::HostRequest::ScreenScale { scale_milli: 1000 }
+            )]
+        ),);
+        let mut body = Body::default();
+        body.u16(2880).u16(1620).u32(60_000).u32(1500).u32(0);
+        send(&theirs, msg::HOST_SCREEN_CHANGED, &body);
+        let mut work = HostWork::default();
+        host.dispatch(&mut work).expect("dispatch");
+        let got = items(work);
+        assert!(
+            matches!(
+                got.as_slice(),
+                [
+                    HostItem::Request(yserver_core::rootless::HostRequest::ScreenLayout { .. }),
+                    HostItem::Request(yserver_core::rootless::HostRequest::ScreenScale {
+                        scale_milli: 1500
+                    }),
+                ]
+            ),
+            "{got:?}"
+        );
     }
 
     #[test]
@@ -1340,7 +1457,10 @@ pub(super) mod tests {
         let (kind, body, _) = recv(&theirs);
         assert_eq!(kind, msg::SERVER_FRAME);
         let mut r = Reader::new(&body);
-        assert_eq!((r.u64(), r.u64(), r.u64(), r.u32(), r.u32()), (5, generation, 1, 0, 1));
+        assert_eq!(
+            (r.u64(), r.u64(), r.u64(), r.u32(), r.u32()),
+            (5, generation, 1, 0, 1)
+        );
 
         let mut release = Body::default();
         release.u64(5).u64(generation).u64(1).u32(0).u32(0);
@@ -1348,7 +1468,13 @@ pub(super) mod tests {
         let mut work = HostWork::default();
         host.dispatch(&mut work).expect("dispatch");
         let got = items(work);
-        assert!(matches!(got[0], HostItem::Frame(FrameEvent::Delivered { seq: FrameSeq(1), .. })));
+        assert!(matches!(
+            got[0],
+            HostItem::Frame(FrameEvent::Delivered {
+                seq: FrameSeq(1),
+                ..
+            })
+        ));
         assert!(matches!(got[1], HostItem::Frame(FrameEvent::Ready { .. })));
         match &got[2] {
             HostItem::Frame(FrameEvent::Released { pixels: back, .. }) => assert_eq!(back, &pixels),

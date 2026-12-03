@@ -67,6 +67,9 @@ pub const ROOTLESS_WM_CHECK_WINDOW: ResourceId = ResourceId(0x107);
 /// Rootless mode's selection window, which owns X selections for a host's
 /// clipboard (`rootless/selection.rs`).
 pub const ROOTLESS_SELECTION_WINDOW: ResourceId = ResourceId(0x108);
+/// Rootless mode's XSETTINGS manager window, which owns `_XSETTINGS_S0`
+/// (`rootless/xsettings.rs`).
+pub const ROOTLESS_XSETTINGS_WINDOW: ResourceId = ResourceId(0x10b);
 /// The server's default font ("fixed"), which every new GC starts with
 /// (Xorg `SetDefaultFont`, `dix/dixfonts.c:132`; `dix/gc.c:507`).
 pub const DEFAULT_FONT: ResourceId = ResourceId(0x10a);

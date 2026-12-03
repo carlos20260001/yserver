@@ -30,7 +30,7 @@ One message per packet: an 8-byte header (type `u16`, reserved `u16`, body
 size `u32`) and a body in the C layout of the host's header, host byte
 order. The host's C header is the reference
 (`src/servers/x_host/HostProtocol.h` downstream); this module mirrors it, and
-both carry the version (`VERSION`, now 1).
+both carry the version (`VERSION`, now 2; both ends refuse another).
 
 Server to host: hello, mapped (geometry, kind, flags, size limits, pid,
 title, WM_CLASS), unmapped, destroyed, configured (with the acked serial),
@@ -45,7 +45,8 @@ window, from its connection's peer credentials (Xt programs set no
 Host to server: hello, window ready, frame released, activated,
 deactivated, moved, resized (with serials), close requested, state changed,
 key (evdev code), pointer enter/motion/leave (local, backing pixels), button
-(evdev code), scroll (wheel steps), screen changed, clipboard (+ memfd).
+(evdev code), scroll (wheel steps), screen changed (with the scale),
+clipboard (+ memfd), keyboard layout.
 
 Descriptors travel as `SCM_RIGHTS` on the packet that names them, both
 ways.
@@ -65,6 +66,23 @@ ways.
   its own (a packet is sent whole, so the threads never interleave). The
   host's echo of the text the bridge sent last is no change: owning
   CLIPBOARD for it would take the selection from its X client.
+
+## Keyboard layout and scale
+
+- The host sends its XKB layout, variant and options at start and whenever
+  its keymap changes; the core applies them as `setxkbmap` would (rules and
+  model kept), so running clients get the new keymap.
+- The hello and screen changed carry the host's scale in thousandths, with
+  the screen in X pixels (the host's own pixels times the scale). The core
+  is told it once at start and on every change, and gives it to X clients
+  as a settings daemon does (`xsettings.rs`): an XSETTINGS manager (owner
+  of `_XSETTINGS_S0`: `Xft/DPI`, `Gdk/WindowScalingFactor`,
+  `Gdk/UnscaledDPI`), `Xft.dpi` in `RESOURCE_MANAGER`, and screen
+  millimetres of the same DPI.
+- GTK's integer window scale is the first one published and stays: GTK
+  resizes its windows to keep their size in its own units when it changes.
+  Later scales change the DPI only, which running clients follow with no
+  resize.
 
 ## Frames
 
@@ -93,6 +111,5 @@ ways.
 
 - Vulkan surfaces on the host's windows (`HandoffKind::VulkanSurface`):
   frames are CPU copies until the host's window system has a Vulkan WSI.
-- Shapes (`Reshaped`), PRIMARY, non-text clipboard data, icons and scale
-  factors other than 1.
+- Shapes (`Reshaped`), PRIMARY, non-text clipboard data and icons.
 - Cursors larger than one packet (64 KiB) are dropped with a warning.

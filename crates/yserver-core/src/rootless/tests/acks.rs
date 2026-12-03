@@ -363,3 +363,72 @@ fn screen_layout_rejects_two_outputs() {
     );
     assert_eq!(host.reconcile(), vec![]);
 }
+
+/// The host's scale reaches X clients: an XSETTINGS manager owns
+/// `_XSETTINGS_S0` with the scale's settings, `RESOURCE_MANAGER` has
+/// `Xft.dpi`, and the screen millimetres give the same DPI.
+#[test]
+fn screen_scale_publishes_xsettings_and_xft_dpi() {
+    use crate::resources::ROOTLESS_XSETTINGS_WINDOW;
+
+    let mut host = RecordingHost::global();
+    host.host(HostRequest::ScreenLayout {
+        outputs: vec![HostOutput {
+            x: 0,
+            y: 0,
+            width: 2880,
+            height: 1800,
+        }],
+    });
+    host.host(HostRequest::ScreenScale { scale_milli: 1500 });
+
+    let selection = host.state.atoms.intern("_XSETTINGS_S0", false);
+    assert_eq!(
+        host.state.selections.get(&selection).map(|s| s.window),
+        Some(ROOTLESS_XSETTINGS_WINDOW)
+    );
+    let settings = host.state.atoms.intern("_XSETTINGS_SETTINGS", false);
+    let value = host
+        .state
+        .resources
+        .window_property(ROOTLESS_XSETTINGS_WINDOW, settings)
+        .expect("_XSETTINGS_SETTINGS")
+        .data
+        .clone();
+    assert_eq!(
+        value,
+        crate::rootless::xsettings::encode_settings(
+            crate::rootless::xsettings::ScaleSettings::for_scale(1500),
+            1
+        )
+    );
+    let resources = host.state.atoms.intern("RESOURCE_MANAGER", false);
+    let text = host
+        .state
+        .resources
+        .window_property(ROOT_WINDOW, resources)
+        .map(|p| String::from_utf8_lossy(&p.data).into_owned())
+        .unwrap_or_default();
+    assert!(text.contains("Xft.dpi:\t144\n"), "{text:?}");
+    // 2880 px at 144 dpi: 508 mm
+    assert_eq!(host.state.randr.width_mm, 508);
+
+    // A change publishes again, with the next serial.
+    host.host(HostRequest::ScreenScale { scale_milli: 2000 });
+    let value = host
+        .state
+        .resources
+        .window_property(ROOTLESS_XSETTINGS_WINDOW, settings)
+        .unwrap()
+        .data
+        .clone();
+    assert_eq!(u32::from_le_bytes(value[4..8].try_into().unwrap()), 2);
+    // GTK's window scale stays the first one (1 at 150%): 200% is DPI only.
+    assert_eq!(
+        value,
+        crate::rootless::xsettings::encode_settings(
+            crate::rootless::xsettings::ScaleSettings::with_window_scale(2000, 1),
+            2
+        )
+    );
+}
